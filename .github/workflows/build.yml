@@ -16,6 +16,14 @@ on:
         options:
           - "240"
           - "230"
+      profile:
+        description: "Profile: full = OC + KSU-Next + SUSFS, nooc = stock clocks + KSU-Next + SUSFS, stock = plain kernel, no KSU/SUSFS/hooks"
+        type: choice
+        default: "full"
+        options:
+          - "full"
+          - "nooc"
+          - "stock"
 
 env:
   ARCH: arm64
@@ -61,6 +69,7 @@ jobs:
           echo "$CLANG_DIR/bin" >> $GITHUB_PATH
 
       - name: Fetch KernelSU-Next driver (pinned)
+        if: ${{ inputs.profile != 'stock' }}
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE"
@@ -81,13 +90,22 @@ jobs:
           set -euo pipefail
           cd "$GITHUB_WORKSPACE"
           # 1. SUSFS kernel side. Must come before the hook insertions.
-          git apply --verbose patches/susfs-2.4.0-4.19-earth.patch
-          # 2. Overclock (vendor top OPP only)
-          git apply --verbose patches/earth-oc.patch
+          if [ "${{ inputs.profile }}" != "stock" ]; then
+            git apply --verbose patches/susfs-2.4.0-4.19-earth.patch
+          else
+            echo "profile=stock: SUSFS kernel patch skipped"
+          fi
+          # 2. Overclock (vendor top OPP only) - full profile only
+          if [ "${{ inputs.profile }}" = "full" ]; then
+            git apply --verbose patches/earth-oc.patch
+          else
+            echo "profile=${{ inputs.profile }}: OC patch skipped, stock clocks"
+          fi
           # 3. ft8057 touchscreen log spam fix
           git apply --verbose patches/ft8057-ratelimited.patch
 
       - name: Insert manual hook call sites
+        if: ${{ inputs.profile != 'stock' }}
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE"
@@ -96,6 +114,7 @@ jobs:
           bash tools/hooks.sh . | tail -1
 
       - name: Wire the driver into the kernel tree
+        if: ${{ inputs.profile != 'stock' }}
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE"
@@ -112,13 +131,20 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           mkdir -p out
           make O=out ARCH=${ARCH} ${DEFCONFIG}
-          for c in $KSU_CONFIGS $ZRAM_CONFIGS; do
+          for c in $ZRAM_CONFIGS; do
             scripts/config --file out/.config -e "$c"
           done
+          if [ "${{ inputs.profile }}" != "stock" ]; then
+            for c in $KSU_CONFIGS; do
+              scripts/config --file out/.config -e "$c"
+            done
+          fi
           make O=out ARCH=${ARCH} olddefconfig
-          grep -q '^CONFIG_KSU=y' out/.config || { echo "CONFIG_KSU did not stick"; exit 1; }
-          grep -q '^CONFIG_KSU_MANUAL_HOOK=y' out/.config || { echo "manual hook did not stick"; exit 1; }
-          grep -q '^CONFIG_KSU_SUSFS=y' out/.config || { echo "SUSFS did not stick"; exit 1; }
+          if [ "${{ inputs.profile }}" != "stock" ]; then
+            grep -q '^CONFIG_KSU=y' out/.config || { echo "CONFIG_KSU did not stick"; exit 1; }
+            grep -q '^CONFIG_KSU_MANUAL_HOOK=y' out/.config || { echo "manual hook did not stick"; exit 1; }
+            grep -q '^CONFIG_KSU_SUSFS=y' out/.config || { echo "SUSFS did not stick"; exit 1; }
+          fi
           grep -E '^CONFIG_(KSU|ZRAM)' out/.config || true
 
       - name: Compile kernel
@@ -128,7 +154,7 @@ jobs:
           clang --version | head -n1
           export KBUILD_BUILD_USER=github-actions
           export KBUILD_BUILD_HOST=github
-          export LOCALVERSION=-ksu-susfs
+          if [ "${{ inputs.profile }}" = "stock" ]; then export LOCALVERSION=-custom; else export LOCALVERSION=-ksu-susfs; fi
           START=$(date +%s)
           make -j"$(nproc --all)" O=out LLVM=1 ARCH=${ARCH} \
             LD=ld.lld AR=llvm-ar AS=llvm-as NM=llvm-nm \
@@ -147,6 +173,7 @@ jobs:
           set -euo pipefail
           cd "$GITHUB_WORKSPACE"
           ZIPN="earth-ksu-$(date +%Y%m%d)-${GITHUB_SHA:0:7}"
+          if [ "${{ inputs.profile }}" != "full" ]; then ZIPN="${ZIPN}-${{ inputs.profile }}"; fi
           echo "ZIPN=$ZIPN" >> $GITHUB_ENV
           git clone --depth=1 "$AK3_REPO" ~/anykernel
           BOOT="$GITHUB_WORKSPACE/out/arch/${ARCH}/boot"
