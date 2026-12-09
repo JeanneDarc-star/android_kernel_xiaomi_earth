@@ -1,0 +1,51 @@
+From 89f3ac8c850ff9a527d23604f0f52292a23c050d Mon Sep 17 00:00:00 2001
+From: OSK <osk@kernel.local>
+Date: Sun, 12 Jul 2026 05:14:27 +0000
+Subject: [PATCH] block/ssg,touchscreen: fix write starvation and touch-path
+ log spam
+
+block/ssg-iosched.c -- reduce write starvation window:
+  SSG (the compiled-in "SamSung Generic" I/O scheduler) dispatches a
+  write only after either (a) reads have starved it
+diff --git a/drivers/input/touchscreen/mediatek/ft8057/focaltech_common.h b/drivers/input/touchscreen/mediatek/ft8057/focaltech_common.h
+index 2c12d7946..d7a40c9fe 100644
+--- a/drivers/input/touchscreen/mediatek/ft8057/focaltech_common.h
++++ b/drivers/input/touchscreen/mediatek/ft8057/focaltech_common.h
+@@ -175,6 +175,21 @@ struct ts_ic_info {
+     printk(KERN_INFO "[FTS_TS/I]%s:"fmt"\n", __func__, ##args); \
+ } while (0)
+ 
++/*
++ * OSK: rate-limited variant of FTS_INFO for conditions that occur as part
++ * of normal, expected touch-report processing (e.g. the "no touch point"
++ * event that fires on every finger lift) rather than genuine hardware or
++ * firmware faults. Using plain FTS_INFO for these floods dmesg on every
++ * touch interaction and adds printk overhead (string formatting + the
++ * console/log-buffer spinlock) directly on the touch-report processing
++ * thread -- the same thread that determines touch-to-screen latency.
++ * Genuine error conditions should keep using FTS_ERROR/FTS_INFO unratelimited
++ * so real faults remain fully visible in logs.
++ */
++#define FTS_INFO_RATELIMITED(fmt, args...) do { \
++    printk_ratelimited(KERN_INFO "[FTS_TS/I]%s:"fmt"\n", __func__, ##args); \
++} while (0)
++
+ #define FTS_ERROR(fmt, args...) do { \
+     printk(KERN_ERR "[FTS_TS/E]%s:"fmt"\n", __func__, ##args); \
+ } while (0)
+diff --git a/drivers/input/touchscreen/mediatek/ft8057/focaltech_core.c b/drivers/input/touchscreen/mediatek/ft8057/focaltech_core.c
+index 032a51692..72f8be042 100644
+--- a/drivers/input/touchscreen/mediatek/ft8057/focaltech_core.c
++++ b/drivers/input/touchscreen/mediatek/ft8057/focaltech_core.c
+@@ -1022,7 +1022,7 @@ static int fts_irq_read_report(struct fts_ts_data *ts_data)
+         }
+ 
+         if (event_num == 0) {
+-            FTS_INFO("no touch point information(%02x)", touch_buf[2]);
++            FTS_INFO_RATELIMITED("no touch point information(%02x)", touch_buf[2]);
+             return -EIO;
+         }
+         ts_data->touch_event_num = event_num;
+-- 
+2.43.0
+
