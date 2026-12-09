@@ -1,0 +1,179 @@
+name: earth-ksu-susfs
+
+# Builds a flashable AnyKernel3 zip for Redmi 12C (earth / aether):
+#   4.19.325 + KernelSU-Next legacy (pinned) + SUSFS 2.4.0 + ft8057 touch patch
+#   + vendor-top OPP overclock.
+# Run it from the Actions tab: "Run workflow". Nothing is published anywhere;
+# the zip lands as a workflow artifact you download from the run page.
+
+on:
+  workflow_dispatch:
+    inputs:
+      route:
+        description: "Driver route: 240 = KSU-Next legacy head + SUSFS 2.4.0 (primary), 230 = fallback tree"
+        type: choice
+        default: "240"
+        options:
+          - "240"
+          - "230"
+
+env:
+  ARCH: arm64
+  DEFCONFIG: earth_defconfig
+  CLANG_URL: https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/28337064939c0b4bb5804cddf35fb03d860edcf6/clang-r614150.tar.gz
+  CLANG_DIR: /home/runner/toolchain/clang
+  AK3_REPO: https://github.com/JeanneDarc-star/AnyKernel3.git
+  # KernelSU-Next legacy branch head, 2026-11-09 (newest non-GKI code)
+  KSU_REPO: https://github.com/KernelSU-Next/KernelSU-Next
+  KSU_COMMIT: e5f5ec998de88b9fc43c62cff8f7ae12d3f4800a
+  # Fallback driver tree: v3.4.0-legacy + SUSFS wiring, 2026-10-09
+  KSU_FALLBACK_REPO: https://github.com/wshamroukh/KernelSU-Next-SUSFS-kernelv4.19
+  KSU_FALLBACK_COMMIT: e821d0f6f4ca5fb35b18066764e538a5f336e2d8
+  # configs enabled on top of the defconfig (no CONFIG_ prefix)
+  KSU_CONFIGS: >-
+    KSU KSU_MANUAL_HOOK KSU_SUSFS KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT
+    KSU_SUSFS_SUS_KSTAT KSU_SUSFS_SPOOF_UNAME KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS
+    KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG KSU_SUSFS_OPEN_REDIRECT
+    KSU_SUSFS_SUS_MAP KSU_SUSFS_PRIORITY_UID_FILTER
+  ZRAM_CONFIGS: ZRAM ZSMALLOC ZRAM_LZ4_COMPRESS_DEFAULT CRYPTO_LZ4 CRYPTO_LZ4HC LZ4_COMPRESS
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Check out kernel source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison flex libssl-dev libelf-dev cpio lz4 zip \
+            python3 gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf
+
+      - name: Fetch clang r614150
+        run: |
+          mkdir -p "$CLANG_DIR"
+          curl -fL --retry 5 --retry-delay 5 -o /tmp/clang.tar.gz "$CLANG_URL"
+          tar -xzf /tmp/clang.tar.gz -C "$CLANG_DIR"
+          echo "$CLANG_DIR/bin" >> $GITHUB_PATH
+
+      - name: Fetch KernelSU-Next driver (pinned)
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          if [ "${{ github.event.inputs.route }}" = "230" ]; then
+            git clone "$KSU_FALLBACK_REPO" KernelSU-Next
+            cd KernelSU-Next && git checkout "$KSU_FALLBACK_COMMIT"
+          else
+            git clone "$KSU_REPO" KernelSU-Next
+            cd KernelSU-Next && git checkout "$KSU_COMMIT"
+            # SUSFS driver wiring for 2.4.0 (Kconfig + supercall + selinux + hooks)
+            patch -p1 < "$GITHUB_WORKSPACE/patches/ksu-susfs-driver.patch"
+          fi
+          git rev-parse HEAD
+          git log -1 --format='%H %ci %s'
+
+      - name: Apply kernel patches
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          # 1. SUSFS kernel side. Must come before the hook insertions.
+          git apply --verbose patches/susfs-2.4.0-4.19-earth.patch
+          # 2. Overclock (vendor top OPP only)
+          git apply --verbose patches/earth-oc.patch
+          # 3. ft8057 touchscreen log spam fix
+          git apply --verbose patches/ft8057-ratelimited.patch
+
+      - name: Insert manual hook call sites
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          bash tools/hooks.sh .
+          # idempotency check: a second run must change nothing
+          bash tools/hooks.sh . | tail -1
+
+      - name: Wire the driver into the kernel tree
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          ln -sfn "$GITHUB_WORKSPACE/KernelSU-Next/kernel" drivers/kernelsu
+          grep -q 'kernelsu' drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+          grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || \
+            sed -i '/endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+          tail -3 drivers/Makefile
+          grep -n 'kernelsu/Kconfig' drivers/Kconfig
+
+      - name: Configure
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          mkdir -p out
+          make O=out ARCH=${ARCH} ${DEFCONFIG}
+          for c in $KSU_CONFIGS $ZRAM_CONFIGS; do
+            scripts/config --file out/.config -e "$c"
+          done
+          make O=out ARCH=${ARCH} olddefconfig
+          grep -q '^CONFIG_KSU=y' out/.config || { echo "CONFIG_KSU did not stick"; exit 1; }
+          grep -q '^CONFIG_KSU_MANUAL_HOOK=y' out/.config || { echo "manual hook did not stick"; exit 1; }
+          grep -q '^CONFIG_KSU_SUSFS=y' out/.config || { echo "SUSFS did not stick"; exit 1; }
+          grep -E '^CONFIG_(KSU|ZRAM)' out/.config || true
+
+      - name: Compile kernel
+        run: |
+          set -o pipefail
+          cd "$GITHUB_WORKSPACE"
+          clang --version | head -n1
+          export KBUILD_BUILD_USER=github-actions
+          export KBUILD_BUILD_HOST=github
+          export LOCALVERSION=-ksu-susfs
+          START=$(date +%s)
+          make -j"$(nproc --all)" O=out LLVM=1 ARCH=${ARCH} \
+            LD=ld.lld AR=llvm-ar AS=llvm-as NM=llvm-nm \
+            OBJDUMP=llvm-objdump STRIP=llvm-strip \
+            CC=clang CLANG_TRIPLE=aarch64-linux-gnu- \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabihf- \
+            V=0 2>&1 | tee out/build.log
+          END=$(date +%s)
+          echo "Build time: $(( (END-START)/60 ))m $(( (END-START)%60 ))s"
+          # keep the KernelSU/SUSFS banner lines in the log for later reference
+          grep -E 'KernelSU-Next|SUSFS' out/build.log || true
+
+      - name: Package with AnyKernel3
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          ZIPN="earth-ksu-$(date +%Y%m%d)-${GITHUB_SHA:0:7}"
+          echo "ZIPN=$ZIPN" >> $GITHUB_ENV
+          git clone --depth=1 "$AK3_REPO" ~/anykernel
+          BOOT="$GITHUB_WORKSPACE/out/arch/${ARCH}/boot"
+          if   [ -f "$BOOT/Image.gz-dtb" ]; then cp "$BOOT/Image.gz-dtb" ~/anykernel/
+          elif [ -f "$BOOT/Image.gz" ];     then cp "$BOOT/Image.gz"     ~/anykernel/
+          elif [ -f "$BOOT/Image" ];        then cp "$BOOT/Image"        ~/anykernel/
+          else echo "no kernel image in $BOOT"; exit 1
+          fi
+          cd ~/anykernel
+          zip -r9 "${ZIPN}.zip" * -x .git README.md '*placeholder'
+          mkdir -p "$GITHUB_WORKSPACE/out/target"
+          sha512sum "${ZIPN}.zip" | tee "$GITHUB_WORKSPACE/out/target/${ZIPN}.zip.sha512"
+          mv "${ZIPN}.zip" "$GITHUB_WORKSPACE/out/target/"
+
+      - name: Upload zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ZIPN }}
+          path: |
+            out/target/${{ env.ZIPN }}.zip
+            out/target/${{ env.ZIPN }}.zip.sha512
+          if-no-files-found: error
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: out/build.log
+          if-no-files-found: ignore
