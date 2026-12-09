@@ -1,0 +1,70 @@
+diff --git a/drivers/gpu/mediatek/gpufreq/mt6768/mtk_gpufreq_core.h b/drivers/gpu/mediatek/gpufreq/mt6768/mtk_gpufreq_core.h
+index 5219f3f55..d35db22b5 100644
+--- a/drivers/gpu/mediatek/gpufreq/mt6768/mtk_gpufreq_core.h
++++ b/drivers/gpu/mediatek/gpufreq/mt6768/mtk_gpufreq_core.h
+@@ -17,7 +17,7 @@
+ /**************************************************
+  * MT6768/MT6767 : GPU DVFS OPP table Setting
+  **************************************************/
+-#define SEG_GPU_DVFS_FREQ0			(1000000)	/* KHz */
++#define SEG_GPU_DVFS_FREQ0			(1125000)	/* KHz */
+ #define SEG_GPU_DVFS_FREQ1			(980000)	/* KHz */
+ #define SEG_GPU_DVFS_FREQ2			(960000)	/* KHz */
+ #define SEG_GPU_DVFS_FREQ3			(940000)	/* KHz */
+@@ -50,7 +50,7 @@
+ #define SEG_GPU_DVFS_FREQ30			(410000)	/* KHz */
+ #define SEG_GPU_DVFS_FREQ31			(400000)	/* KHz */
+ 
+-#define SEG_GPU_DVFS_VOLT0		(95000)		/* mV x 100 */
++#define SEG_GPU_DVFS_VOLT0		(107500)		/* mV x 100 */
+ #define SEG_GPU_DVFS_VOLT1		(92500)		/* mV x 100 */
+ #define SEG_GPU_DVFS_VOLT2		(90000)		/* mV x 100 */
+ #define SEG_GPU_DVFS_VOLT3		(87500)		/* mV x 100 */
+diff --git a/drivers/misc/mediatek/base/power/cpufreq_v1/src/mach/mt6768/mtk_cpufreq_opp_table.h b/drivers/misc/mediatek/base/power/cpufreq_v1/src/mach/mt6768/mtk_cpufreq_opp_table.h
+index 3c0875466..2340ca1d4 100644
+--- a/drivers/misc/mediatek/base/power/cpufreq_v1/src/mach/mt6768/mtk_cpufreq_opp_table.h
++++ b/drivers/misc/mediatek/base/power/cpufreq_v1/src/mach/mt6768/mtk_cpufreq_opp_table.h
+@@ -8,7 +8,15 @@
+ 
+ /* V8 */
+ /* for DVFS OPP table L */
+-#define CPU_DVFS_FREQ0_LL_6768		1700000		/* KHz */
++/*
++ * earth OC (values copied from DianTk Modz V7, kernel_bumi branch wkdm):
++ *   little cluster top 2.00 GHz (frequency only, top little-rail voltage)
++ *   big cluster top    2.30 GHz at 1.20 V  (VPROC2 VOLT0 = 120000, DianTk)
++ *   GPU                1.125 GHz at 1075 mV (DianTk mtk_gpufreq_core.h)
++ * Deliberately NOT copied: DianTk 3.00 GHz big, 2.50 GHz little, 1.5 GHz GPU.
++ * 2.333 GHz and 1.15 GHz do not exist in any published earth kernel.
++ */
++#define CPU_DVFS_FREQ0_LL_6768		2000000		/* KHz */
+ #define CPU_DVFS_FREQ1_LL_6768		1625000		/* KHz */
+ #define CPU_DVFS_FREQ2_LL_6768		1500000		/* KHz */
+ #define CPU_DVFS_FREQ3_LL_6768		1450000		/* KHz */
+@@ -662,7 +670,7 @@
+ 
+ /* G75 */
+ /* LL - Little cores → Max 1.85 GHz / Min 400 MHz */
+-#define CPU_DVFS_FREQ0_LL_G75		1850000		/* KHz */
++#define CPU_DVFS_FREQ0_LL_G75		2000000		/* KHz */
+ #define CPU_DVFS_FREQ1_LL_G75		1750000		/* KHz */
+ #define CPU_DVFS_FREQ2_LL_G75		1650000		/* KHz */
+ #define CPU_DVFS_FREQ3_LL_G75		1550000		/* KHz */
+@@ -680,7 +688,7 @@
+ #define CPU_DVFS_FREQ15_LL_G75		 400000		/* KHz */
+ 
+ /* L - Big cores → Max 2.05 GHz / Min 500 MHz */
+-#define CPU_DVFS_FREQ0_L_G75		2050000		/* KHz */
++#define CPU_DVFS_FREQ0_L_G75		2300000		/* KHz */
+ #define CPU_DVFS_FREQ1_L_G75		1950000		/* KHz */
+ #define CPU_DVFS_FREQ2_L_G75		1850000		/* KHz */
+ #define CPU_DVFS_FREQ3_L_G75		1750000		/* KHz */
+@@ -734,7 +742,7 @@
+ #define CPU_DVFS_VOLT15_VPROC1_G75	 60000		/* 10uV */
+ 
+ /* for DVFS OPP table B */
+-#define CPU_DVFS_VOLT0_VPROC2_G75	108750		/* 10uV */
++#define CPU_DVFS_VOLT0_VPROC2_G75	 120000		/* 10uV */
+ #define CPU_DVFS_VOLT1_VPROC2_G75	107500		/* 10uV */
+ #define CPU_DVFS_VOLT2_VPROC2_G75	106250		/* 10uV */
+ #define CPU_DVFS_VOLT3_VPROC2_G75	105000		/* 10uV */
