@@ -17,7 +17,7 @@ on:
           - "240"
           - "230"
       profile:
-        description: "Profile: full = OC + KSU-Next + SUSFS, nooc = stock clocks + KSU-Next + SUSFS, stock = plain kernel no KSU/SUSFS/hooks, stock-o2 = stock plus the tree's -O3 restored to -O2"
+        description: "Profile: full = OC + KSU-Next + SUSFS, nooc = stock clocks + KSU-Next + SUSFS, stock = plain kernel no KSU/SUSFS/hooks, stock-o2 = stock plus the tree's -O3 restored to -O2, ksu = untouched dev tree plus KSU-Next and SUSFS only"
         type: choice
         default: "full"
         options:
@@ -25,6 +25,7 @@ on:
           - "nooc"
           - "stock"
           - "stock-o2"
+          - "ksu"
 
 env:
   ARCH: arm64
@@ -70,7 +71,7 @@ jobs:
           echo "$CLANG_DIR/bin" >> $GITHUB_PATH
 
       - name: Fetch KernelSU-Next driver (pinned)
-        if: ${{ inputs.profile == 'full' || inputs.profile == 'nooc' }}
+        if: ${{ inputs.profile == 'full' || inputs.profile == 'nooc' || inputs.profile == 'ksu' }}
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE"
@@ -91,7 +92,7 @@ jobs:
           set -euo pipefail
           cd "$GITHUB_WORKSPACE"
           # 1. SUSFS kernel side. Must come before the hook insertions.
-          if [ "${{ inputs.profile }}" = "full" ] || [ "${{ inputs.profile }}" = "nooc" ]; then
+          if [ "${{ inputs.profile }}" = "full" ] || [ "${{ inputs.profile }}" = "nooc" ] || [ "${{ inputs.profile }}" = "ksu" ]; then
             git apply --verbose patches/susfs-2.4.0-4.19-earth.patch
           else
             echo "profile=stock: SUSFS kernel patch skipped"
@@ -102,11 +103,15 @@ jobs:
           else
             echo "profile=${{ inputs.profile }}: OC patch skipped, stock clocks"
           fi
-          # 3. ft8057 touchscreen log spam fix
-          git apply --verbose patches/ft8057-ratelimited.patch
+          # 3. ft8057 touchscreen log spam fix (skipped on ksu: tree must stay untouched)
+          if [ "${{ inputs.profile }}" != "ksu" ]; then
+            git apply --verbose patches/ft8057-ratelimited.patch
+          else
+            echo "profile=ksu: ft8057 patch skipped, tree untouched"
+          fi
 
       - name: Insert manual hook call sites
-        if: ${{ inputs.profile == 'full' || inputs.profile == 'nooc' }}
+        if: ${{ inputs.profile == 'full' || inputs.profile == 'nooc' || inputs.profile == 'ksu' }}
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE"
@@ -115,7 +120,7 @@ jobs:
           bash tools/hooks.sh . | tail -1
 
       - name: Wire the driver into the kernel tree
-        if: ${{ inputs.profile == 'full' || inputs.profile == 'nooc' }}
+        if: ${{ inputs.profile == 'full' || inputs.profile == 'nooc' || inputs.profile == 'ksu' }}
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE"
@@ -141,16 +146,20 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           mkdir -p out
           make O=out ARCH=${ARCH} ${DEFCONFIG}
-          for c in $ZRAM_CONFIGS; do
-            scripts/config --file out/.config -e "$c"
-          done
-          if [ "${{ inputs.profile }}" = "full" ] || [ "${{ inputs.profile }}" = "nooc" ]; then
+          if [ "${{ inputs.profile }}" != "ksu" ]; then
+            for c in $ZRAM_CONFIGS; do
+              scripts/config --file out/.config -e "$c"
+            done
+          else
+            echo "profile=ksu: zram tuning skipped, defconfig untouched"
+          fi
+          if [ "${{ inputs.profile }}" = "full" ] || [ "${{ inputs.profile }}" = "nooc" ] || [ "${{ inputs.profile }}" = "ksu" ]; then
             for c in $KSU_CONFIGS; do
               scripts/config --file out/.config -e "$c"
             done
           fi
           make O=out ARCH=${ARCH} olddefconfig
-          if [ "${{ inputs.profile }}" = "full" ] || [ "${{ inputs.profile }}" = "nooc" ]; then
+          if [ "${{ inputs.profile }}" = "full" ] || [ "${{ inputs.profile }}" = "nooc" ] || [ "${{ inputs.profile }}" = "ksu" ]; then
             grep -q '^CONFIG_KSU=y' out/.config || { echo "CONFIG_KSU did not stick"; exit 1; }
             grep -q '^CONFIG_KSU_MANUAL_HOOK=y' out/.config || { echo "manual hook did not stick"; exit 1; }
             grep -q '^CONFIG_KSU_SUSFS=y' out/.config || { echo "SUSFS did not stick"; exit 1; }
@@ -164,7 +173,7 @@ jobs:
           clang --version | head -n1
           export KBUILD_BUILD_USER=github-actions
           export KBUILD_BUILD_HOST=github
-          case "${{ inputs.profile }}" in full|nooc) export LOCALVERSION=-ksu-susfs ;; *) export LOCALVERSION=-custom ;; esac
+          case "${{ inputs.profile }}" in full|nooc|ksu) export LOCALVERSION=-ksu-susfs ;; *) export LOCALVERSION=-custom ;; esac
           START=$(date +%s)
           make -j"$(nproc --all)" O=out LLVM=1 ARCH=${ARCH} \
             LD=ld.lld AR=llvm-ar AS=llvm-as NM=llvm-nm \
