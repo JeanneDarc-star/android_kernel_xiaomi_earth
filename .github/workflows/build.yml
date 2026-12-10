@@ -158,11 +158,18 @@ jobs:
               scripts/config --file out/.config -e "$c"
             done
           fi
+          if [ "${{ inputs.profile }}" = "ksu" ]; then
+            scripts/config --file out/.config --set-val LOG_BUF_SHIFT 19
+            echo "profile=ksu: LOG_BUF_SHIFT restored to 19 (512 KB kernel log)"
+          fi
           make O=out ARCH=${ARCH} olddefconfig
           if [ "${{ inputs.profile }}" = "full" ] || [ "${{ inputs.profile }}" = "nooc" ] || [ "${{ inputs.profile }}" = "ksu" ]; then
             grep -q '^CONFIG_KSU=y' out/.config || { echo "CONFIG_KSU did not stick"; exit 1; }
             grep -q '^CONFIG_KSU_MANUAL_HOOK=y' out/.config || { echo "manual hook did not stick"; exit 1; }
             grep -q '^CONFIG_KSU_SUSFS=y' out/.config || { echo "SUSFS did not stick"; exit 1; }
+          fi
+          if [ "${{ inputs.profile }}" = "ksu" ]; then
+            grep -E '^CONFIG_LOG_BUF_SHIFT' out/.config
           fi
           grep -E '^CONFIG_(KSU|ZRAM)' out/.config || true
 
