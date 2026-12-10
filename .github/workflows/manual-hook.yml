@@ -1,0 +1,401 @@
+name: manual-hook
+
+# One variable: how KernelSU is installed into the tree.
+# Same 9 Oct tree, same BakaSU commit, same clang, same LOG_BUF_SHIFT as the
+# oct09 bisect zip, but CONFIG_KSU_MANUAL_HOOK instead of the SUSFS inline-hook
+# path: no SUSFS at all, and the ksu_handle_* call sites wired by hand the way
+# BakaSU's manual-integrate reference describes for 4.19.
+#
+# BakaSU makes KSU_MANUAL_HOOK and KSU_SUSFS a mutually exclusive choice
+# (kernel/Kconfig, one endchoice block), so a manual-hook build cannot carry
+# SUSFS. This build answers "is it the install method" on its own.
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_ref:
+        description: "Commit of the developer tree to build"
+        required: true
+        type: string
+      label:
+        description: "Short label for the artifact name"
+        required: true
+        type: string
+      bakasu_commit:
+        description: "BakaSU commit"
+        type: string
+        default: "dca70aefe5dc9e3abc09f2998ac643ffc83fd60f"
+
+env:
+  ARCH: arm64
+  DEFCONFIG: earth_defconfig
+  CLANG_URL: https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/28337064939c0b4bb5804cddf35fb03d860edcf6/clang-r614150.tar.gz
+  CLANG_DIR: /home/runner/toolchain/clang
+  AK3_REPO: https://github.com/JeanneDarc-star/AnyKernel3.git
+  BAKA_REPO: https://github.com/Baka-SU/BakaSU
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Check out the tree at the target commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.target_ref }}
+          fetch-depth: 1
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison flex libssl-dev libelf-dev cpio lz4 zip \
+            python3 gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf
+
+      - name: Fetch clang r614150
+        run: |
+          mkdir -p "$CLANG_DIR"
+          curl -fL --retry 5 --retry-delay 5 -o /tmp/clang.tar.gz "$CLANG_URL"
+          tar -xzf /tmp/clang.tar.gz -C "$CLANG_DIR"
+          echo "$CLANG_DIR/bin" >> $GITHUB_PATH
+
+      - name: Report the tree state
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          git log -1 --format='%H %ci %s'
+
+      - name: Fetch BakaSU (pinned)
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          git clone "$BAKA_REPO" BakaSU
+          cd BakaSU
+          git checkout "${{ inputs.bakasu_commit }}"
+          git rev-parse HEAD
+          echo "BakaSU commit count: $(git rev-list --count HEAD)"
+
+      - name: Wire the driver into the tree
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          ln -sfn "$GITHUB_WORKSPACE/BakaSU/kernel" drivers/kernelsu
+          grep -q 'kernelsu' drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+          grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || sed -i '/endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+
+      - name: Wire the manual hook call sites
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          cat > /tmp/manual-hooks.py <<'PYEOF'
+          #!/usr/bin/env python3
+          """Wire BakaSU's manual-hook call sites into a 4.19 non-GKI tree.
+
+          Follows BakaSU's own manual-integrate reference (bakasu.org/guide/manual-integrate,
+          "Manual hooks") for the 4.19 / 3.14+ variants. Every edit is idempotent and the
+          script fails loudly if an anchor it needs is not where it expects.
+          """
+          import re
+          import sys
+
+          def rd(p):
+              with open(p, encoding='utf-8') as f:
+                  return f.read()
+
+          def wr(p, s):
+              with open(p, 'w', encoding='utf-8') as f:
+                  f.write(s)
+
+          def sub1(path, old, new, label):
+              s = rd(path)
+              if new in s:
+                  print(f"[=] {path}: {label} already present")
+                  return
+              n = s.count(old)
+              if n != 1:
+                  sys.exit(f"[!] {path}: anchor for {label} matched {n} times, expected 1")
+              wr(path, s.replace(old, new, 1))
+              print(f"[+] {path}: {label}")
+
+          # ---------------- fs/stat.c ----------------
+          STAT_EXTERNS = '''#ifdef CONFIG_KSU_MANUAL_HOOK
+          __attribute__((hot))
+          extern int ksu_handle_stat(int *dfd, const char __user **filename_user,
+          			   int *flags);
+          extern void ksu_handle_newfstat_ret(unsigned int *fd, struct stat __user **statbuf_ptr);
+          #if defined(__ARCH_WANT_STAT64) || defined(__ARCH_WANT_COMPAT_STAT64)
+          extern void ksu_handle_fstat64_ret(unsigned long *fd, struct stat64 __user **statbuf_ptr);
+          #endif
+          #endif
+
+          #if !defined(__ARCH_WANT_STAT64) || defined(__ARCH_WANT_SYS_NEWFSTATAT)
+          SYSCALL_DEFINE4(newfstatat,'''
+          sub1('fs/stat.c',
+               '''#if !defined(__ARCH_WANT_STAT64) || defined(__ARCH_WANT_SYS_NEWFSTATAT)
+          SYSCALL_DEFINE4(newfstatat,''',
+               STAT_EXTERNS, 'stat externs')
+
+          sub1('fs/stat.c',
+               '''SYSCALL_DEFINE4(newfstatat, int, dfd, const char __user *, filename,
+          		struct stat __user *, statbuf, int, flag)
+          {
+          	struct kstat stat;
+          	int error;
+
+          	error = vfs_fstatat(dfd, filename, &stat, flag);''',
+               '''SYSCALL_DEFINE4(newfstatat, int, dfd, const char __user *, filename,
+          		struct stat __user *, statbuf, int, flag)
+          {
+          	struct kstat stat;
+          	int error;
+
+          #ifdef CONFIG_KSU_MANUAL_HOOK
+          	ksu_handle_stat(&dfd, &filename, &flag);
+          #endif
+          	error = vfs_fstatat(dfd, filename, &stat, flag);''',
+               'newfstatat call')
+
+          sub1('fs/stat.c',
+               '''	if (!error)
+          		error = cp_new_stat(&stat, statbuf);
+
+          	return error;
+          }
+
+          static int do_readlinkat''',
+               '''	if (!error)
+          		error = cp_new_stat(&stat, statbuf);
+
+          #ifdef CONFIG_KSU_MANUAL_HOOK
+          	ksu_handle_newfstat_ret(&fd, &statbuf);
+          #endif
+          	return error;
+          }
+
+          static int do_readlinkat''',
+               'newfstat ret call')
+
+          sub1('fs/stat.c',
+               '''SYSCALL_DEFINE2(fstat64, unsigned long, fd, struct stat64 __user *, statbuf)
+          {
+          	struct kstat stat;
+          	int error = vfs_fstat(fd, &stat);
+
+          	if (!error)
+          		error = cp_new_stat64(&stat, statbuf);
+
+          	return error;
+          }''',
+               '''SYSCALL_DEFINE2(fstat64, unsigned long, fd, struct stat64 __user *, statbuf)
+          {
+          	struct kstat stat;
+          	int error = vfs_fstat(fd, &stat);
+
+          	if (!error)
+          		error = cp_new_stat64(&stat, statbuf);
+
+          #ifdef CONFIG_KSU_MANUAL_HOOK
+          	ksu_handle_fstat64_ret(&fd, &statbuf);
+          #endif
+          	return error;
+          }''',
+               'fstat64 ret call')
+
+          sub1('fs/stat.c',
+               '''SYSCALL_DEFINE4(fstatat64, int, dfd, const char __user *, filename,
+          		struct stat64 __user *, statbuf, int, flag)
+          {
+          	struct kstat stat;
+          	int error;
+
+          	error = vfs_fstatat(dfd, filename, &stat, flag);''',
+               '''SYSCALL_DEFINE4(fstatat64, int, dfd, const char __user *, filename,
+          		struct stat64 __user *, statbuf, int, flag)
+          {
+          	struct kstat stat;
+          	int error;
+
+          #ifdef CONFIG_KSU_MANUAL_HOOK
+          	ksu_handle_stat(&dfd, &filename, &flag);
+          #endif
+          	error = vfs_fstatat(dfd, filename, &stat, flag);''',
+               'fstatat64 call')
+
+          # ---------------- fs/exec.c ----------------
+          sub1('fs/exec.c',
+               '''static int do_execveat_common(int fd, struct filename *filename,
+          			      struct user_arg_ptr argv,
+          			      struct user_arg_ptr envp,
+          			      int flags)
+          {
+          	return __do_execve_file(fd, filename, argv, envp, flags, NULL);
+          }''',
+               '''#ifdef CONFIG_KSU_MANUAL_HOOK
+          __attribute__((hot))
+          extern int ksu_handle_execveat(int *fd, struct filename **filename_ptr,
+          			       void *argv, void *envp, int *flags);
+          __attribute__((hot))
+          extern int ksu_handle_post_execveat(int *fd, struct filename **filename_ptr,
+          				    void *argv, void *envp, int *flags, int *retval);
+          #endif
+
+          static int do_execveat_common(int fd, struct filename *filename,
+          			      struct user_arg_ptr argv,
+          			      struct user_arg_ptr envp,
+          			      int flags)
+          {
+          #ifdef CONFIG_KSU_MANUAL_HOOK
+          	int retval;
+
+          	ksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);
+          	retval = __do_execve_file(fd, filename, argv, envp, flags, NULL);
+          	ksu_handle_post_execveat(&fd, &filename, &argv, &envp, &flags, &retval);
+          	return retval;
+          #else
+          	return __do_execve_file(fd, filename, argv, envp, flags, NULL);
+          #endif
+          }''',
+               'execve hooks')
+
+          # ---------------- fs/open.c ----------------
+          sub1('fs/open.c',
+               '''SYSCALL_DEFINE3(faccessat, int, dfd, const char __user *, filename, int, mode)
+          {
+          	return do_faccessat(dfd, filename, mode);
+          }''',
+               '''#ifdef CONFIG_KSU_MANUAL_HOOK
+          __attribute__((hot))
+          extern int ksu_handle_faccessat(int *dfd, const char __user **filename_user,
+          				int *mode, int *flags);
+          #endif
+
+          SYSCALL_DEFINE3(faccessat, int, dfd, const char __user *, filename, int, mode)
+          {
+          #ifdef CONFIG_KSU_MANUAL_HOOK
+          	ksu_handle_faccessat(&dfd, &filename, &mode, NULL);
+          #endif
+          	return do_faccessat(dfd, filename, mode);
+          }''',
+               'faccessat hook')
+
+          # ---------------- kernel/reboot.c ----------------
+          sub1('kernel/reboot.c',
+               '''SYSCALL_DEFINE4(reboot, int, magic1, int, magic2, unsigned int, cmd,
+          		void __user *, arg)
+          {
+          	struct pid_namespace *pid_ns = task_active_pid_ns(current);
+          	char buffer[256];
+          	int ret = 0;
+          ''',
+               '''#ifdef CONFIG_KSU_MANUAL_HOOK
+          extern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg);
+          #endif
+
+          SYSCALL_DEFINE4(reboot, int, magic1, int, magic2, unsigned int, cmd,
+          		void __user *, arg)
+          {
+          	struct pid_namespace *pid_ns = task_active_pid_ns(current);
+          	char buffer[256];
+          	int ret = 0;
+
+          #ifdef CONFIG_KSU_MANUAL_HOOK
+          	ksu_handle_sys_reboot(magic1, magic2, cmd, &arg);
+          #endif
+          ''',
+               'sys_reboot hook')
+
+          # ---------------- final verification ----------------
+          need = {
+              'fs/exec.c': ['ksu_handle_execveat', 'ksu_handle_post_execveat'],
+              'fs/open.c': ['ksu_handle_faccessat'],
+              'fs/stat.c': ['ksu_handle_stat', 'ksu_handle_newfstat_ret', 'ksu_handle_fstat64_ret'],
+              'kernel/reboot.c': ['ksu_handle_sys_reboot'],
+          }
+          bad = []
+          for f, syms in need.items():
+              s = rd(f)
+              for sym in syms:
+                  if sym not in s:
+                      bad.append(f"{f}: missing {sym}")
+          if bad:
+              sys.exit("[!] verification failed: " + "; ".join(bad))
+          print("[ok] all manual hook call sites present")
+          PYEOF
+          python3 /tmp/manual-hooks.py
+          git diff --stat
+
+      - name: Configure
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          make O=out ARCH=${ARCH} ${DEFCONFIG}
+          scripts/config --file out/.config -e KSU
+          scripts/config --file out/.config -e KALLSYMS
+          scripts/config --file out/.config -e KALLSYMS_ALL
+          scripts/config --file out/.config -d KSU_TRACEPOINT_HOOK
+          scripts/config --file out/.config -d KSU_SUSFS
+          scripts/config --file out/.config -e KSU_MANUAL_HOOK
+          scripts/config --file out/.config --set-val LOG_BUF_SHIFT 19
+          make O=out ARCH=${ARCH} olddefconfig
+          grep -q '^CONFIG_KSU=y' out/.config || { echo "CONFIG_KSU did not stick"; exit 1; }
+          grep -q '^CONFIG_KSU_MANUAL_HOOK=y' out/.config || { echo "manual hook did not stick"; exit 1; }
+          if grep -q '^CONFIG_KSU_TRACEPOINT_HOOK=y' out/.config; then echo "tracepoint hook must be off"; exit 1; fi
+          if grep -q '^CONFIG_KSU_SUSFS=y' out/.config; then echo "SUSFS must be off in this build"; exit 1; fi
+          grep -E '^CONFIG_(KSU|KALLSYMS|LOG_BUF_SHIFT)' out/.config
+
+      - name: Compile kernel
+        run: |
+          set -o pipefail
+          clang --version | head -n1
+          export KBUILD_BUILD_USER=github-actions
+          export KBUILD_BUILD_HOST=github
+          export LOCALVERSION=-manualhook
+          make -j"$(nproc --all)" O=out LLVM=1 ARCH=${ARCH} \
+            LD=ld.lld AR=llvm-ar AS=llvm-as NM=llvm-nm \
+            OBJDUMP=llvm-objdump STRIP=llvm-strip \
+            CC=clang CLANG_TRIPLE=aarch64-linux-gnu- \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabihf- \
+            V=0 2>&1 | tee out/build.log
+
+      - name: Verify the Image
+        run: |
+          set -euo pipefail
+          IMG="out/arch/${ARCH}/boot/Image"
+          strings -a "$IMG" | grep -m1 'Linux version'
+          if strings -a "$IMG" | grep -q 'susfs is initialized'; then echo "SUSFS leaked into a manual-hook build"; exit 1; fi
+          echo "KernelSU strings: $(strings -a "$IMG" | grep -c 'KernelSU' || true)"
+          echo "no SUSFS in the Image"
+
+      - name: Package with AnyKernel3
+        run: |
+          set -euo pipefail
+          ZIPN="earth-manualhook-${{ inputs.label }}-$(date +%Y%m%d)"
+          echo "ZIPN=$ZIPN" >> $GITHUB_ENV
+          git clone --depth=1 "$AK3_REPO" ~/anykernel
+          BOOT="$GITHUB_WORKSPACE/out/arch/${ARCH}/boot"
+          if   [ -f "$BOOT/Image.gz-dtb" ]; then cp "$BOOT/Image.gz-dtb" ~/anykernel/
+          elif [ -f "$BOOT/Image.gz" ];     then cp "$BOOT/Image.gz"     ~/anykernel/
+          else echo "no kernel image"; exit 1; fi
+          cd ~/anykernel
+          zip -r9 "${ZIPN}.zip" * -x .git README.md '*placeholder'
+          mkdir -p "$GITHUB_WORKSPACE/out/target"
+          sha256sum "${ZIPN}.zip" | tee "$GITHUB_WORKSPACE/out/target/${ZIPN}.zip.sha256"
+          stat -c '%s bytes' "${ZIPN}.zip"
+          mv "${ZIPN}.zip" "$GITHUB_WORKSPACE/out/target/"
+
+      - name: Upload zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ZIPN }}
+          path: |
+            out/target/${{ env.ZIPN }}.zip
+            out/target/${{ env.ZIPN }}.zip.sha256
+          if-no-files-found: error
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-manualhook-${{ inputs.label }}
+          path: out/build.log
+          if-no-files-found: ignore
