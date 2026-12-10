@@ -1,0 +1,197 @@
+name: bisect-build
+
+# Builds the developer tree at an arbitrary commit with the same spec as the
+# failing build: BakaSU main head + SUSFS 2.4.0 + inline hooks, no OC, no zram,
+# no ft8057, LOG_BUF_SHIFT 19. Used to bisect the tree by date.
+# The patch and injector are taken from this branch (harness checkout), so old
+# commits that do not carry them yet can still be built.
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_ref:
+        description: "Commit of the developer tree to build"
+        required: true
+        type: string
+      label:
+        description: "Short label, goes into the artifact name"
+        required: true
+        type: string
+      bakasu_commit:
+        description: "BakaSU commit to build against"
+        type: string
+        default: "dca70aefe5dc9e3abc09f2998ac643ffc83fd60f"
+
+env:
+  ARCH: arm64
+  DEFCONFIG: earth_defconfig
+  CLANG_URL: https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/28337064939c0b4bb5804cddf35fb03d860edcf6/clang-r614150.tar.gz
+  CLANG_DIR: /home/runner/toolchain/clang
+  AK3_REPO: https://github.com/JeanneDarc-star/AnyKernel3.git
+  BAKA_REPO: https://github.com/Baka-SU/BakaSU
+  SUSFS_CONFIGS: >-
+    KSU KSU_SUSFS KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT KSU_SUSFS_SUS_KSTAT
+    KSU_SUSFS_SPOOF_UNAME KSU_SUSFS_ENABLE_LOG KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS
+    KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG KSU_SUSFS_OPEN_REDIRECT
+    KSU_SUSFS_SUS_MAP KSU_SUSFS_PRIORITY_UID_FILTER KALLSYMS KALLSYMS_ALL
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Check out the tree at the target commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.target_ref }}
+          fetch-depth: 1
+          path: kernel
+
+      - name: Check out this branch for the patch and injector
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+          fetch-depth: 1
+          path: harness
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison flex libssl-dev libelf-dev cpio lz4 zip \
+            python3 gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf
+
+      - name: Fetch clang r614150
+        run: |
+          mkdir -p "$CLANG_DIR"
+          curl -fL --retry 5 --retry-delay 5 -o /tmp/clang.tar.gz "$CLANG_URL"
+          tar -xzf /tmp/clang.tar.gz -C "$CLANG_DIR"
+          echo "$CLANG_DIR/bin" >> $GITHUB_PATH
+
+      - name: Report the tree state
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/kernel"
+          git rev-parse HEAD
+          git log -1 --format='%H %ci %s'
+          head -3 Makefile
+
+      - name: Fetch BakaSU (pinned)
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          git clone "$BAKA_REPO" BakaSU
+          cd BakaSU
+          git checkout "${{ inputs.bakasu_commit }}"
+          git rev-parse HEAD
+          echo "BakaSU commit count: $(git rev-list --count HEAD)"
+
+      - name: Wire the driver into the tree
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/kernel"
+          ln -sfn "$GITHUB_WORKSPACE/BakaSU/kernel" drivers/kernelsu
+          grep -q 'kernelsu' drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+          grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || sed -i '/endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+
+      - name: Apply the SUSFS 2.4.0 kernel patch
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/kernel"
+          git apply --verbose "$GITHUB_WORKSPACE/harness/patches/susfs-2.4.0-4.19-earth.patch"
+          echo "SUSFS patch applied clean"
+
+      - name: Insert the SUSFS and KernelSU hook call sites
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/kernel"
+          bash "$GITHUB_WORKSPACE/harness/tools/susfs-inline-hooks.sh" .
+          fail=0
+          check() { grep -q "$2" "$1" || { echo "MISSING $2 in $1"; fail=1; }; }
+          check fs/exec.c ksu_handle_execveat
+          check fs/open.c ksu_handle_faccessat
+          check fs/read_write.c ksu_handle_sys_read
+          check fs/stat.c ksu_handle_stat
+          check fs/stat.c ksu_handle_vfs_fstat
+          check drivers/input/input.c ksu_handle_input_handle_event
+          check kernel/reboot.c ksu_handle_sys_reboot
+          check kernel/sys.c ksu_handle_setresuid
+          check security/selinux/hooks.c ksu_sid
+          if [ "$fail" != 0 ]; then echo "injector skipped a call site"; exit 1; fi
+          echo "all nine call sites present"
+
+      - name: Configure
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/kernel"
+          mkdir -p out
+          make O=out ARCH=${ARCH} ${DEFCONFIG}
+          for c in $SUSFS_CONFIGS; do scripts/config --file out/.config -e "$c"; done
+          scripts/config --file out/.config --set-val LOG_BUF_SHIFT 19
+          make O=out ARCH=${ARCH} olddefconfig
+          grep -q '^CONFIG_KSU=y' out/.config || { echo "CONFIG_KSU did not stick"; exit 1; }
+          grep -q '^CONFIG_KSU_SUSFS=y' out/.config || { echo "CONFIG_KSU_SUSFS did not stick"; exit 1; }
+          if grep -q '^CONFIG_KSU_MANUAL_HOOK=y' out/.config; then echo "MANUAL_HOOK must stay off on the SUSFS route"; exit 1; fi
+          grep -E '^CONFIG_KSU_SUSFS' out/.config
+          grep -E '^CONFIG_LOG_BUF_SHIFT' out/.config
+
+      - name: Compile kernel
+        run: |
+          set -o pipefail
+          cd "$GITHUB_WORKSPACE/kernel"
+          clang --version | head -n1
+          export KBUILD_BUILD_USER=github-actions
+          export KBUILD_BUILD_HOST=github
+          export LOCALVERSION=-baka-susfs
+          make -j"$(nproc --all)" O=out LLVM=1 ARCH=${ARCH} \
+            LD=ld.lld AR=llvm-ar AS=llvm-as NM=llvm-nm \
+            OBJDUMP=llvm-objdump STRIP=llvm-strip \
+            CC=clang CLANG_TRIPLE=aarch64-linux-gnu- \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabihf- \
+            V=0 2>&1 | tee out/build.log
+          grep -E 'susfs_inline|You lost' out/build.log || true
+          if grep -q 'You lost' out/build.log; then echo "hook check failed"; exit 1; fi
+
+      - name: Verify the Image
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/kernel"
+          IMG="out/arch/${ARCH}/boot/Image"
+          strings -a "$IMG" | grep -m1 'Linux version'
+          strings -a "$IMG" | grep -q 'susfs is initialized' || { echo "SUSFS init string missing"; exit 1; }
+          strings -a "$IMG" | grep -q 'v2.4.0' || { echo "SUSFS v2.4.0 string missing"; exit 1; }
+          echo "SUSFS 2.4.0 strings present"
+
+      - name: Package with AnyKernel3
+        run: |
+          set -euo pipefail
+          ZIPN="earth-bisect-${{ inputs.label }}-$(date +%Y%m%d)"
+          echo "ZIPN=$ZIPN" >> $GITHUB_ENV
+          git clone --depth=1 "$AK3_REPO" ~/anykernel
+          BOOT="$GITHUB_WORKSPACE/kernel/out/arch/${ARCH}/boot"
+          if   [ -f "$BOOT/Image.gz-dtb" ]; then cp "$BOOT/Image.gz-dtb" ~/anykernel/
+          elif [ -f "$BOOT/Image.gz" ];     then cp "$BOOT/Image.gz"     ~/anykernel/
+          else echo "no kernel image in $BOOT"; exit 1; fi
+          cd ~/anykernel
+          zip -r9 "${ZIPN}.zip" * -x .git README.md '*placeholder'
+          mkdir -p "$GITHUB_WORKSPACE/kernel/out/target"
+          sha256sum "${ZIPN}.zip" | tee "$GITHUB_WORKSPACE/kernel/out/target/${ZIPN}.zip.sha256"
+          stat -c '%s bytes' "${ZIPN}.zip"
+          mv "${ZIPN}.zip" "$GITHUB_WORKSPACE/kernel/out/target/"
+
+      - name: Upload zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ZIPN }}
+          path: |
+            kernel/out/target/${{ env.ZIPN }}.zip
+            kernel/out/target/${{ env.ZIPN }}.zip.sha256
+          if-no-files-found: error
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-${{ inputs.label }}
+          path: kernel/out/build.log
+          if-no-files-found: ignore
