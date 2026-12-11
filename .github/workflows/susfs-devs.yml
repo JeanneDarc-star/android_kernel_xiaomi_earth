@@ -1,0 +1,182 @@
+name: susfs-devs
+
+# The developer's own SUSFS patch ("SUSFS 2.4 INLINE HOOK", purdiantoefendi-cyber,
+# 14 Nov 2026, SUSFS_VERSION v2.4.0) instead of the port we have been shipping.
+# Same 9 Oct tree, same BakaSU commit, same clang, same LOG_BUF_SHIFT as oct09.
+# The patch carries its own inline hook wiring, so no injector script is run.
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_ref:
+        description: "Commit of the developer tree to build"
+        required: true
+        type: string
+      label:
+        description: "Short label for the artifact name"
+        required: true
+        type: string
+      bakasu_commit:
+        description: "BakaSU commit"
+        type: string
+        default: "dca70aefe5dc9e3abc09f2998ac643ffc83fd60f"
+
+env:
+  ARCH: arm64
+  DEFCONFIG: earth_defconfig
+  CLANG_URL: https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/28337064939c0b4bb5804cddf35fb03d860edcf6/clang-r614150.tar.gz
+  CLANG_DIR: /home/runner/toolchain/clang
+  AK3_REPO: https://github.com/JeanneDarc-star/AnyKernel3.git
+  BAKA_REPO: https://github.com/Baka-SU/BakaSU
+  PATCH_URL: https://raw.githubusercontent.com/zntsu5/android_kernel_xiaomi_earth1/bisect-2026-10/patches/susfs-2.4.0-inline-devs.patch
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Check out the tree at the target commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.target_ref }}
+          fetch-depth: 1
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison flex libssl-dev libelf-dev cpio lz4 zip patch \
+            python3 gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf
+
+      - name: Fetch clang r614150
+        run: |
+          mkdir -p "$CLANG_DIR"
+          curl -fL --retry 5 --retry-delay 5 -o /tmp/clang.tar.gz "$CLANG_URL"
+          tar -xzf /tmp/clang.tar.gz -C "$CLANG_DIR"
+          echo "$CLANG_DIR/bin" >> $GITHUB_PATH
+
+      - name: Report the tree state
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          git log -1 --format='%H %ci %s'
+
+      - name: Fetch BakaSU (pinned)
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          git clone "$BAKA_REPO" BakaSU
+          cd BakaSU
+          git checkout "${{ inputs.bakasu_commit }}"
+          git rev-parse HEAD
+          echo "BakaSU commit count: $(git rev-list --count HEAD)"
+
+      - name: Wire the driver into the tree
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          ln -sfn "$GITHUB_WORKSPACE/BakaSU/kernel" drivers/kernelsu
+          grep -q 'kernelsu' drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+          grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || sed -i '/endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+
+      - name: Apply the developer's SUSFS patch
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          curl -fL --retry 5 -o /tmp/susfs-devs.patch "$PATCH_URL"
+          sha256sum /tmp/susfs-devs.patch
+          patch -p1 --forward --batch < /tmp/susfs-devs.patch 2>&1 | tee /tmp/patch.log
+          if grep -qE 'FAILED|Reversed' /tmp/patch.log; then
+            echo "patch did not apply cleanly"
+            grep -nE 'FAILED|Rejected|Reversed' /tmp/patch.log
+            exit 1
+          fi
+          test -f fs/susfs.c && test -f include/linux/susfs.h && test -f include/linux/susfs_def.h
+          grep -m1 'SUSFS_VERSION' include/linux/susfs.h
+          grep -c 'ksu_handle' fs/exec.c fs/open.c fs/stat.c fs/read_write.c kernel/reboot.c
+
+      - name: Configure
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          make O=out ARCH=${ARCH} ${DEFCONFIG}
+          scripts/config --file out/.config -e KSU
+          scripts/config --file out/.config -e KALLSYMS
+          scripts/config --file out/.config -e KALLSYMS_ALL
+          scripts/config --file out/.config -d KSU_TRACEPOINT_HOOK
+          scripts/config --file out/.config -d KSU_MANUAL_HOOK
+          scripts/config --file out/.config -e KSU_SUSFS
+          for c in SUS_PATH SUS_MOUNT SUS_KSTAT SPOOF_UNAME ENABLE_LOG HIDE_KSU_SUSFS_SYMBOLS SPOOF_CMDLINE_OR_BOOTCONFIG OPEN_REDIRECT SUS_MAP; do
+            scripts/config --file out/.config -e "KSU_SUSFS_$c"
+          done
+          scripts/config --file out/.config --set-val LOG_BUF_SHIFT 19
+          echo "--- does BakaSU know KSU_HACK_ARM64_BRANCH_LINK? ---"
+          if grep -q 'KSU_HACK_ARM64_BRANCH_LINK' BakaSU/kernel/Kconfig; then
+            scripts/config --file out/.config -e KSU_HACK_ARM64_BRANCH_LINK
+            echo "symbol exists in BakaSU, requested"
+          else
+            echo "symbol is NOT defined by BakaSU (dca70aef); it lives only in the developer's own KernelSU"
+          fi
+          make O=out ARCH=${ARCH} olddefconfig
+          grep -q '^CONFIG_KSU=y' out/.config || { echo "CONFIG_KSU did not stick"; exit 1; }
+          grep -q '^CONFIG_KSU_SUSFS=y' out/.config || { echo "SUSFS did not stick"; exit 1; }
+          grep -q '^CONFIG_KSU_SUSFS_SUS_PATH=y' out/.config || { echo "SUSFS sub-option did not stick"; exit 1; }
+          grep -E '^CONFIG_(KSU|KALLSYMS|LOG_BUF_SHIFT)' out/.config
+
+      - name: Compile kernel
+        run: |
+          set -o pipefail
+          clang --version | head -n1
+          export KBUILD_BUILD_USER=github-actions
+          export KBUILD_BUILD_HOST=github
+          export LOCALVERSION=-susfsdevs
+          make -j"$(nproc --all)" O=out LLVM=1 ARCH=${ARCH} \
+            LD=ld.lld AR=llvm-ar AS=llvm-as NM=llvm-nm \
+            OBJDUMP=llvm-objdump STRIP=llvm-strip \
+            CC=clang CLANG_TRIPLE=aarch64-linux-gnu- \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabihf- \
+            V=0 2>&1 | tee out/build.log
+
+      - name: Verify the Image
+        run: |
+          set -euo pipefail
+          IMG="out/arch/${ARCH}/boot/Image"
+          strings -a "$IMG" | grep -m1 'Linux version'
+          strings -a "$IMG" | grep -m1 'susfs is initialized' || { echo "SUSFS did not make it into the Image"; exit 1; }
+          echo "KernelSU strings: $(strings -a "$IMG" | grep -c 'KernelSU' || true)"
+
+      - name: Package with AnyKernel3
+        run: |
+          set -euo pipefail
+          ZIPN="earth-susfsdevs-${{ inputs.label }}-$(date +%Y%m%d)"
+          echo "ZIPN=$ZIPN" >> $GITHUB_ENV
+          git clone --depth=1 "$AK3_REPO" ~/anykernel
+          BOOT="$GITHUB_WORKSPACE/out/arch/${ARCH}/boot"
+          if   [ -f "$BOOT/Image.gz-dtb" ]; then cp "$BOOT/Image.gz-dtb" ~/anykernel/
+          elif [ -f "$BOOT/Image.gz" ];     then cp "$BOOT/Image.gz"     ~/anykernel/
+          else echo "no kernel image"; exit 1; fi
+          cd ~/anykernel
+          zip -r9 "${ZIPN}.zip" * -x .git README.md '*placeholder'
+          mkdir -p "$GITHUB_WORKSPACE/out/target"
+          sha256sum "${ZIPN}.zip" | tee "$GITHUB_WORKSPACE/out/target/${ZIPN}.zip.sha256"
+          stat -c '%s bytes' "${ZIPN}.zip"
+          mv "${ZIPN}.zip" "$GITHUB_WORKSPACE/out/target/"
+
+      - name: Upload zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ZIPN }}
+          path: |
+            out/target/${{ env.ZIPN }}.zip
+            out/target/${{ env.ZIPN }}.zip.sha256
+          if-no-files-found: error
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-susfsdevs-${{ inputs.label }}
+          path: |
+            out/build.log
+            /tmp/patch.log
+          if-no-files-found: ignore
