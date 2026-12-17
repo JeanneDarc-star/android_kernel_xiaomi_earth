@@ -41,10 +41,10 @@
 
 #define UP_SRATE	900
 #define DOWN_SRATE	600
-#define PMIC_CMD_DELAY_TIME	5
-#define MIN_PMIC_SETTLE_TIME	7
+#define PMIC_CMD_DELAY_TIME	4
+#define MIN_PMIC_SETTLE_TIME	6
 
-#define PLL_SETTLE_TIME		22
+#define PLL_SETTLE_TIME		20
 #define POS_SETTLE_TIME		1
 
 #define DVFSP_DT_NODE		"mediatek,mt6768-dvfsp"
@@ -52,10 +52,10 @@
 #define CSRAM_BASE		0x00110C00
 #define CSRAM_SIZE		0x1400		/* 5K bytes */
 
-#define DVFS_LOG_NUM		150
+#define DVFS_LOG_NUM		32
 #define ENTRY_EACH_LOG		5
 #define PPM_AP_SIDE             1
-#define ENABLE_DOE              1
+#define ENABLE_DOE              0
 #define MET_READY               0
 
 extern struct mt_cpu_dvfs cpu_dvfs[NR_MT_CPU_DVFS];
