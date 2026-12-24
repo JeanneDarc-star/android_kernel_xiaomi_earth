@@ -168,8 +168,8 @@ static void swchg_select_charging_current_limit(struct charger_manager *info)
 	if (pdata->force_charging_current > 0) {
 
 		pdata->charging_current_limit = pdata->force_charging_current;
-		if (pdata->force_charging_current <= 450000) {
-			pdata->input_current_limit = 500000;
+		if (pdata->force_charging_current <= 4500000) {
+			pdata->input_current_limit = 5000000;
 		} else {
 			pdata->input_current_limit =
 					info->data.ac_charger_input_current;
@@ -228,8 +228,8 @@ static void swchg_select_charging_current_limit(struct charger_manager *info)
 			pdata->charging_current_limit = 3000000;
 		} else if (adapter_dev_get_property(info->pd_adapter,
 			TYPEC_RP_LEVEL) == 1500) {
-			pdata->input_current_limit = 1500000;
-			pdata->charging_current_limit = 2000000;
+			pdata->input_current_limit = 3000000;
+			pdata->charging_current_limit = 3000000;
 		} else {
 			chr_err("type-C: inquire rp error\n");
 			pdata->input_current_limit = 500000;
