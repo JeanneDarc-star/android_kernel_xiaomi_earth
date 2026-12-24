@@ -41,7 +41,7 @@ static DEFINE_IDR(zram_index_idr);
 static DEFINE_MUTEX(zram_index_mutex);
 
 static int zram_major;
-static const char *default_compressor = "lzo";
+static const char *default_compressor = "lzo-rle";
 
 /* Module params (documentation at end) */
 static unsigned int num_devices = 1;
@@ -1367,7 +1367,6 @@ compress_again:
 				__GFP_KSWAPD_RECLAIM |
 				__GFP_NOWARN |
 				__GFP_HIGHMEM |
-				//__GFP_MOVABLE);
 				__GFP_MOVABLE |
 				__GFP_CMA);
 	if (!handle) {
@@ -1375,7 +1374,6 @@ compress_again:
 		atomic64_inc(&zram->stats.writestall);
 		handle = zs_malloc(zram->mem_pool, comp_len,
 				GFP_NOIO | __GFP_HIGHMEM |
-				//__GFP_MOVABLE);
 				__GFP_MOVABLE | __GFP_CMA);
 		if (handle)
 			goto compress_again;
