@@ -37,18 +37,18 @@
 #define SEG_GPU_DVFS_FREQ17			(660000)	/* KHz */
 #define SEG_GPU_DVFS_FREQ18			(640000)	/* KHz */
 #define SEG_GPU_DVFS_FREQ19			(620000)	/* KHz */
-#define SEG_GPU_DVFS_FREQ20			(600000)	/* KHz */
-#define SEG_GPU_DVFS_FREQ21			(580000)	/* KHz */
-#define SEG_GPU_DVFS_FREQ22			(560000)	/* KHz */
-#define SEG_GPU_DVFS_FREQ23			(540000)	/* KHz */
-#define SEG_GPU_DVFS_FREQ24			(520000)	/* KHz */
-#define SEG_GPU_DVFS_FREQ25			(500000)	/* KHz */
-#define SEG_GPU_DVFS_FREQ26			(480000)	/* KHz */
-#define SEG_GPU_DVFS_FREQ27			(460000)	/* KHz */
-#define SEG_GPU_DVFS_FREQ28			(440000)	/* KHz */
-#define SEG_GPU_DVFS_FREQ29			(420000)	/* KHz */
-#define SEG_GPU_DVFS_FREQ30			(410000)	/* KHz */
-#define SEG_GPU_DVFS_FREQ31			(400000)	/* KHz */
+#define SEG_GPU_DVFS_FREQ20			(610000)	/* KHz */
+#define SEG_GPU_DVFS_FREQ21			(600000)	/* KHz */
+#define SEG_GPU_DVFS_FREQ22			(590000)	/* KHz */
+#define SEG_GPU_DVFS_FREQ23			(580000)	/* KHz */
+#define SEG_GPU_DVFS_FREQ24			(570000)	/* KHz */
+#define SEG_GPU_DVFS_FREQ25			(560000)	/* KHz */
+#define SEG_GPU_DVFS_FREQ26			(550000)	/* KHz */
+#define SEG_GPU_DVFS_FREQ27			(540000)	/* KHz */
+#define SEG_GPU_DVFS_FREQ28			(530000)	/* KHz */
+#define SEG_GPU_DVFS_FREQ29			(520000)	/* KHz */
+#define SEG_GPU_DVFS_FREQ30			(510000)	/* KHz */
+#define SEG_GPU_DVFS_FREQ31			(500000)	/* KHz */
 
 #define SEG_GPU_DVFS_VOLT0		(95000)		/* mV x 100 */
 #define SEG_GPU_DVFS_VOLT1		(92500)		/* mV x 100 */
