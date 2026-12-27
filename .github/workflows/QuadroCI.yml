@@ -41,7 +41,7 @@ env:
   # config yang di-enable untuk varian ksu (tanpa prefix CONFIG_), tambah susfs di sini
   KSU_CONFIGS: "KSU KSU_HACK_ARM64_BRANCH_LINK"
   # OPP table OC (path di dalam repo), hanya dipakai varian *oc
-  OC_TABLE: oc/mtk_cpufreq_opp_table.h
+  OC_TABLE: tools/mtk_cpufreq_opp_table.h
   OPP_TABLE_PATH: drivers/misc/mediatek/base/power/cpufreq_v1/src/mach/mt6768/mtk_cpufreq_opp_table.h
 
 jobs:
