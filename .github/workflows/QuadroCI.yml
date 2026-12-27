@@ -8,14 +8,21 @@ on:
         required: true
         default: "earth_defconfig"
       variant:
-        description: "Varian build"
+        description: "Variant build"
         required: true
         type: choice
         default: both
         options:
-          - both
+          - both     # vanilla + ksu
+          - all      # vanilla + ksu + oc + ksu-oc
           - vanilla
           - ksu
+          - oc
+          - ksu-oc
+      thinlto:
+        description: "ThinLTO"
+        type: boolean
+        default: true
 
 env:
   ARCH: arm64
@@ -33,6 +40,9 @@ env:
   KSU_REF: master
   # config yang di-enable untuk varian ksu (tanpa prefix CONFIG_), tambah susfs di sini
   KSU_CONFIGS: "KSU KSU_HACK_ARM64_BRANCH_LINK"
+  # OPP table OC (path di dalam repo), hanya dipakai varian *oc
+  OC_TABLE: oc/mtk_cpufreq_opp_table.h
+  OPP_TABLE_PATH: drivers/misc/mediatek/base/power/cpufreq_v1/src/mach/mt6768/mtk_cpufreq_opp_table.h
 
 jobs:
   build:
@@ -40,9 +50,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: ${{ fromJSON(github.event.inputs.variant == 'both' && '["vanilla","ksu"]' || format('["{0}"]', github.event.inputs.variant)) }}
+        variant: ${{ fromJSON(github.event.inputs.variant == 'all' && '["vanilla","ksu","oc","ksu-oc"]' || github.event.inputs.variant == 'both' && '["vanilla","ksu"]' || format('["{0}"]', github.event.inputs.variant)) }}
     env:
       VARIANT: ${{ matrix.variant }}
+      THINLTO: ${{ github.event.inputs.thinlto }}
     steps:
       - name: Check out kernel source
         uses: actions/checkout@v7
@@ -88,8 +99,16 @@ jobs:
           restore-keys: |
             ccache-${{ matrix.variant }}-${{ runner.os }}-
 
+      - name: Pasang OPP table OC
+        if: contains(matrix.variant, 'oc')
+        run: |
+          [ -f "$OC_TABLE" ] || { echo "$OC_TABLE tidak ada di repo"; exit 1; }
+          [ -f "$OPP_TABLE_PATH" ] || { echo "$OPP_TABLE_PATH tidak ditemukan"; exit 1; }
+          cp "$OC_TABLE" "$OPP_TABLE_PATH"
+          echo "OC table dipasang ke $OPP_TABLE_PATH"
+
       - name: Integrate KernelSU
-        if: matrix.variant == 'ksu'
+        if: contains(matrix.variant, 'ksu')
         run: |
           set -o pipefail
           cd "$GITHUB_WORKSPACE"
@@ -104,7 +123,8 @@ jobs:
           DEFCONFIG="${DEFCONFIG#arch/*/configs/}"
 
           LV="$LOCALVERSION_BASE"
-          [ "$VARIANT" = "ksu" ] && LV="${LV}-ksu"
+          [[ "$VARIANT" == *ksu* ]] && LV="${LV}-ksu"
+          [[ "$VARIANT" == *oc* ]] && LV="${LV}-oc"
 
           export KBUILD_BUILD_USER="$BUILDER"
           export KBUILD_BUILD_HOST="$BUILD_HOST"
@@ -113,32 +133,46 @@ jobs:
           rm -f out/arch/${ARCH}/boot/Image.gz-dtb 2>/dev/null || true
           mkdir -p out
 
-          make O=out ARCH=${ARCH} ${DEFCONFIG}
+          # dipakai untuk defconfig DAN build, supaya Kconfig mendeteksi clang/lld
+          MAKE_ARGS=(
+            O=out ARCH=${ARCH} LLVM=1
+            LD=ld.lld AR=llvm-ar AS=llvm-as NM=llvm-nm
+            OBJDUMP=llvm-objdump STRIP=llvm-strip
+            CC="ccache clang"
+            CLANG_TRIPLE=aarch64-linux-gnu-
+            CROSS_COMPILE=aarch64-linux-gnu-
+            CROSS_COMPILE_ARM32=arm-linux-gnueabihf-
+          )
 
-          if [ "$VARIANT" = "ksu" ]; then
+          make "${MAKE_ARGS[@]}" ${DEFCONFIG}
+
+          if [[ "$VARIANT" == *ksu* ]]; then
             for c in $KSU_CONFIGS; do
               scripts/config --file out/.config -e "$c"
             done
-            make O=out ARCH=${ARCH} olddefconfig
-            # olddefconfig diam-diam membuang opsi yang dependensinya tidak terpenuhi
-            grep -q '^CONFIG_KSU=y' out/.config || { echo "CONFIG_KSU tidak aktif"; exit 1; }
-            grep -E '^CONFIG_KSU' out/.config || true
           fi
+
+          if [ "$THINLTO" = "true" ]; then
+            # 4.19 pakai THINLTO, kernel 5.12+ pakai LTO_CLANG_THIN
+            scripts/config --file out/.config \
+              -d LTO_NONE -d LTO_CLANG_FULL \
+              -e LTO_CLANG -e THINLTO -e LTO_CLANG_THIN
+          fi
+
+          make "${MAKE_ARGS[@]}" olddefconfig
+
+          # olddefconfig diam-diam membuang opsi yang dependensinya tidak terpenuhi
+          if [[ "$VARIANT" == *ksu* ]]; then
+            grep -q '^CONFIG_KSU=y' out/.config || { echo "CONFIG_KSU tidak aktif"; exit 1; }
+          fi
+          if [ "$THINLTO" = "true" ]; then
+            grep -qE '^CONFIG_(THINLTO|LTO_CLANG_THIN)=y' out/.config || { echo "ThinLTO tidak aktif"; exit 1; }
+          fi
+          grep -E '^CONFIG_(KSU|LTO|THINLTO)' out/.config || true
 
           START=$(date +%s)
 
-          make -j"$(nproc --all)" O=out LLVM=1 \
-            ARCH=${ARCH} \
-            LD=ld.lld \
-            AR=llvm-ar \
-            AS=llvm-as \
-            NM=llvm-nm \
-            OBJDUMP=llvm-objdump \
-            STRIP=llvm-strip \
-            CC="ccache clang" \
-            CLANG_TRIPLE=aarch64-linux-gnu- \
-            CROSS_COMPILE=aarch64-linux-gnu- \
-            CROSS_COMPILE_ARM32=arm-linux-gnueabihf- \
+          make -j"$(nproc --all)" "${MAKE_ARGS[@]}" \
             CONFIG_NO_ERROR_ON_MISMATCH=y \
             CONFIG_DEBUG_SECTION_MISMATCH=y \
             V=0 2>&1 | tee out/build.log
