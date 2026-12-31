@@ -36,7 +36,7 @@ env:
   CLANG_DIR: /home/runner/toolchain/clang
   AK3_REPO: https://github.com/JeanneDarc-star/AnyKernel3.git
   # KernelSU
-  KSU_SETUP_URL:https://raw.githubusercontent.com/Baka-SU/BakaSU/main/kernel/setup.sh
+  KSU_SETUP_URL: https://raw.githubusercontent.com/Baka-SU/BakaSU/main/kernel/setup.sh
   KSU_REF: main
   # config yang di-enable untuk varian ksu (tanpa prefix CONFIG_), tambah susfs di sini
   KSU_CONFIGS: "KSU SUSFS KSU_MANUAL_HOOK"
