@@ -1,4 +1,4 @@
-name: QuadroCI
+name: Scotchbrite
 
 on:
   workflow_dispatch:
@@ -27,8 +27,8 @@ on:
 env:
   ARCH: arm64
   DEFCONFIG: ${{ github.event.inputs.defconfig || 'earth_defconfig' }}
-  KERNEL_NAME: Kernel
-  BUILDER: github-actions
+  KERNEL_NAME: Scotchbrite
+  BUILDER: Luxe
   BUILD_HOST: github
   LOCALVERSION_BASE: -ci
   CCACHE_DIR: /home/runner/.ccache
@@ -36,10 +36,10 @@ env:
   CLANG_DIR: /home/runner/toolchain/clang
   AK3_REPO: https://github.com/JeanneDarc-star/AnyKernel3.git
   # KernelSU
-  KSU_SETUP_URL: https://github.com/backslashxx/KernelSU/raw/refs/heads/master/kernel/setup.sh
-  KSU_REF: master
+  KSU_SETUP_URL:https://raw.githubusercontent.com/Baka-SU/BakaSU/main/kernel/setup.sh
+  KSU_REF: main
   # config yang di-enable untuk varian ksu (tanpa prefix CONFIG_), tambah susfs di sini
-  KSU_CONFIGS: "KSU KSU_HACK_ARM64_BRANCH_LINK"
+  KSU_CONFIGS: "KSU SUSFS KSU_MANUAL_HOOK"
   # OPP table OC (path di dalam repo), hanya dipakai varian *oc
   OC_TABLE: tools/mtk_cpufreq_opp_table.h
   OPP_TABLE_PATH: drivers/misc/mediatek/base/power/cpufreq_v1/src/mach/mt6768/mtk_cpufreq_opp_table.h
@@ -225,4 +225,5 @@ jobs:
           name: build-log-${{ matrix.variant }}
           path: out/build.log
           if-no-files-found: ignore
+
           
